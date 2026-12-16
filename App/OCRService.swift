@@ -183,6 +183,47 @@ enum OCRService {
         return ciContext.createCGImage(working, from: extent)
     }
 
+    // MARK: - Warm-up
+
+    /// Runs the recogniser once on a tiny synthetic capture at launch, so the
+    /// first real copy does not pay Vision's cold-start model load. Measured
+    /// 2026-12-16 in a cold process: the first `VNRecognizeTextRequest.perform`
+    /// took 23.0 s; the second took 31 ms. ScreenCaptureKit was fast cold
+    /// (19 ms + 100 ms), so Vision is the whole of the first-copy delay.
+    ///
+    /// Deliberately goes through `recognize` itself rather than a bespoke
+    /// request: that guarantees the exact code path — language list, revision
+    /// choice included — loads the same assets a real capture will use. Run it
+    /// off the main thread; failures are logged and otherwise ignored, in
+    /// which case the first capture behaves exactly as before.
+    static func warmUp() async {
+        _ = preferredLanguages   // compute the mappings now, off the capture path
+        let start = CFAbsoluteTimeGetCurrent()
+        let size = NSSize(width: 160, height: 48)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil,
+                                         pixelsWide: Int(size.width), pixelsHigh: Int(size.height),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: rep) else {
+            clog("OCRService: warm-up skipped — could not build the synthetic image")
+            return
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        "warmup".draw(at: NSPoint(x: 8, y: 12),
+                      withAttributes: [.font: NSFont.systemFont(ofSize: 20)])
+        NSGraphicsContext.restoreGraphicsState()
+        guard let image = rep.cgImage else {
+            clog("OCRService: warm-up skipped — synthetic image has no CGImage")
+            return
+        }
+        _ = await recognize(image, sourceScale: 2.0)
+        let ms = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+        clog("OCRService: warm-up done in \(ms) ms")
+    }
+
     /// Human-readable summary of the language list, for the Settings UI.
     /// When the user's system preference has an exact Vision match, just
     /// shows the Vision identifier (e.g. `"fr-FR"`). When the system pref

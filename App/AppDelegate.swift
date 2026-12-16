@@ -29,6 +29,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         hotkey = JorvikHotkeyManager(signature: JorvikHotkeyManager.copyLensSignature)
         registerCaptureHotkey()
+
+        // Vision's first recognition request in a cold process pays a model
+        // load (measured 23 s on this Mac); warm the recogniser in the
+        // background at launch so the first capture is fast. Off the main
+        // thread, and independent of capture permissions — it is a synthetic
+        // image, no screenshot involved.
+        Task.detached(priority: .utility) {
+            await OCRService.warmUp()
+        }
     }
 
     // MARK: - Status item lifecycle
